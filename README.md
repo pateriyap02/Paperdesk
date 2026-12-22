@@ -1,5 +1,7 @@
 # Paperdesk for Mac
 
+Download the Apple silicon DMG from [GitHub Releases](https://github.com/pateriyap02/Paperdesk/releases/latest).
+
 Open [Paperdesk.app](Paperdesk.app) in Finder. Keep it beside your original credentials.rtf, the private credentials folder and the data folder. It runs on this Apple silicon Mac with the existing Apple Command Line Tools and Python 3. No browser server or package installation is needed.
 
 ## First session
@@ -15,6 +17,8 @@ Open [Paperdesk.app](Paperdesk.app) in Finder. Keep it beside your original cred
 ## Google sign-in and Drive backup
 
 The cloud button beside the feed button shows the last verified backup. Green means a backup completed, blue means waiting or uploading, and amber indicates paused backups or an issue. The local account is shared by anyone with access to the Mac folder. Signing in selects the Google Drive destination and turns automatic backup on.
+
+On first Google sign-in with a fresh ledger, Paperdesk checks Drive before uploading. It loads the most recently modified backup containing holdings or transaction history, including fixed deposits and other manual assets. It skips newer blank installations. Restored open orders are cancelled, and a local pre-restore copy is kept in data/recovered. A ledger with existing trading records, notes or strategies stays active. This is a one-time restore per ledger and account.
 
 Paperdesk saves one rolling copy in the [private Drive app folder](https://developers.google.com/workspace/drive/api/guides/appdata). It updates at login, each launch and after ledger changes, including marks, notes and watchlists. The background job checks for changes every two seconds and combines changes made close together. Uploads are verified by size and SHA-256. Network failures retry with increasing delays up to five minutes. Quitting allows up to four seconds for a final attempt. Reopening syncs the latest local ledger if the Mac went offline or quit mid-upload.
 

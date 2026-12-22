@@ -28,12 +28,12 @@ async function cloudPanel(message='',warning=false){
  const note=message||(!email&&error)
  dialog('cloud','Google backup',`<section>
  <h3>${email?esc(email):'Sign in with Google'} <small>Supabase Auth</small></h3>
- <p>${pending?'Finish signing in in your browser within three minutes.':email?'Signed in on this Mac. Paperdesk renews access in the background.':'Signing in turns on automatic backups to Paperdesk’s private Drive folder and keeps this Mac connected.'}</p>
+ <p>${pending?'Finish signing in in your browser within three minutes.':email?'Signed in on this Mac. Paperdesk renews access in the background.':'Sign in to load your previous portfolio from Drive on a fresh installation and turn on automatic backups.'}</p>
  ${button('drive',email?'Sign out':pending?'Cancel sign-in':'Continue with Google',email||pending?'secondary':'primary',email||pending?'logout':'login')}
  </section>
  <section><h3>Google Drive <small>${email?(automatic?'Automatic · On':'Automatic · Paused'):'Private app folder'}</small></h3>
  ${email?`<p class="${error||!automatic?'amberText':'up'}">${esc(cloudSummary(status))}</p>`:''}
- <p>One automatic copy updates on launch and after changes. Back up now creates a separate dated copy.</p>
+ <p>On a fresh ledger, Paperdesk loads the latest backup with portfolio holdings or transaction history. Each installation updates its own automatic backup. Back up now creates a separate dated copy.</p>
  <p>Includes positions, manual holdings and income history, account settings, orders, fills, notes, strategies, watchlists and portfolio history. Excludes API credentials, sessions and price caches. Avoid entering secrets in your notes.</p>
  ${email?button('drive','Back up now','primary','backup')+' '+button('drive',automatic?'Pause backups':'Resume backups','secondary',automatic?'pause':'resume')+' '+button('drive','Refresh backups','secondary','list'):''}
  ${note?`<p class="${warning||error?'amberText':'up'}">${esc(note)}</p>`:''}

@@ -89,6 +89,41 @@ class CloudTests(unittest.TestCase):
         self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         db.close()
 
+    def test_fresh_signin_skips_empty_backup_and_restores_once(self):
+        with tempfile.TemporaryDirectory() as local, tempfile.TemporaryDirectory() as previous:
+            dest = Worker(ROOT / "resources", Path(local))
+            src = Worker(ROOT / "resources", Path(previous))
+            for worker in (dest, src):
+                self.addCleanup(worker.book.db.close)
+                self.addCleanup(worker.lockfile.close)
+            empty = cloud.backup_bytes(dest)
+            src.handle(dict(op="manual", action="add", kind="FD", name="Earlier deposit",
+                            start="2020-01-01", maturity="2030-01-01", rate=6,
+                            frequency="Quarterly", cost=10000))
+            src.book.notes(dict(action="save", id="holding:fd", label="FD", body="Long term"))
+            earlier = cloud.backup_bytes(src)
+            def drive(url, token, binary=False):
+                if binary:
+                    return empty if "/empty?" in url else earlier
+                return dict(files=[dict(id=k, name="Paperdesk-"+k+".json.gz",
+                                        sha256Checksum=hashlib.sha256(raw).hexdigest())
+                                   for k, raw in [("empty", empty), ("prior", earlier)]])
+            c = dest.cloud
+            c.store(self.account)
+            with patch("cloud.request", side_effect=drive) as requests:
+                c.restore_on_signin("drive-token")
+                count = requests.call_count
+                c.restore_on_signin("drive-token")
+                self.assertEqual(requests.call_count, count)
+            self.assertEqual(dest.book.s["manual"], src.book.s["manual"])
+            self.assertEqual(dest.book.read("manualEvents"), src.book.read("manualEvents"))
+            self.assertEqual(dest.book.notes(dict(action="list")), src.book.notes(dict(action="list")))
+            self.assertEqual(dest.book.read("book")["started"], src.book.s["started"])
+            c.session["email"] = "another@example.com"
+            with patch("cloud.request") as requests:
+                c.restore_on_signin("other-token")
+                requests.assert_not_called()
+
     def test_disabled(self):
         with patch("cloud.request", return_value={"external": {"google": False}}):
             with self.assertRaisesRegex(Problem, "disabled"):

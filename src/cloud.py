@@ -20,7 +20,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from markets import NoRedirect, Problem
+from book import Book
+from markets import NoRedirect, Problem, DEFAULT
 from project import URL, PUBLISHABLE
 
 AUTH = URL + "/auth/v1/"
@@ -53,8 +54,7 @@ def backup_bytes(w):
     return gzip.compress(raw, mtime=0)
 
 
-def recover(raw, root):
-    # Never execute SQL from Drive or replace the active book. Rebuild only known columns.
+def snapshot_tables(raw):
     with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
         content = stream.read(LIMIT + 1)
     if len(content) > LIMIT:
@@ -66,6 +66,14 @@ def recover(raw, root):
     cfg = {k: json.loads(v) for k, v in tables["config"]}
     if not set(cfg).issubset(CONFIG) or not isinstance(cfg["book"]["positions"], dict):
         raise Problem("Invalid ledger settings.")
+    return tables
+
+
+def recover(raw, root):
+    return recover_tables(snapshot_tables(raw), root)
+
+
+def recover_tables(tables, root):
     for row in tables["orders"]:
         order = json.loads(row[2])
         if row[1] == "Open":
@@ -384,6 +392,97 @@ class Cloud:
                 return
             self.sync()
 
+    def local_activity(self):
+        b = self.w.book
+        return bool(b.s.get("positions") or b.s.get("manual") or b.s.get("manualActivity")
+                    or self.w.legs or self.w.saved or b.read("manualEvents")
+                    or b.db.execute("SELECT EXISTS(SELECT 1 FROM orders) OR EXISTS(SELECT 1 FROM fills) "
+                                    "OR EXISTS(SELECT 1 FROM notes)").fetchone()[0])
+
+    def drive_snapshots(self, token):
+        params = dict(spaces="appDataFolder", q="trashed = false and name contains 'Paperdesk-'",
+                      fields="nextPageToken,files(id,name,sha256Checksum,modifiedTime)",
+                      orderBy="modifiedTime desc", pageSize=100)
+        while True:
+            page = request(DRIVE + "?" + urlencode(params), token)
+            for row in page["files"]:
+                if (re.fullmatch(r"[\w-]+", row["id"]) and row["name"].startswith("Paperdesk-")
+                        and row["name"].endswith(".json.gz")):
+                    yield row
+            if not page.get("nextPageToken"):
+                return
+            params["pageToken"] = page["nextPageToken"]
+
+    def restore_on_signin(self, token):
+        w, b = self.w, self.w.book
+        account = self.session["email"].casefold()
+        with w.lock:
+            if b.read("driveRestoreAccount") == account:
+                return
+            # A portfolio with user-entered records is already in use.
+            if self.local_activity():
+                with b.db:
+                    b.write("driveRestoreAccount", account)
+                return
+        for item in self.drive_snapshots(token):
+            raw = request(DRIVE + "/" + item["id"] + "?alt=media", token, binary=True)
+            if hashlib.sha256(raw).hexdigest() != item["sha256Checksum"]:
+                raise Problem("Drive restore checksum mismatch.")
+            tables = snapshot_tables(raw)
+            cfg = {k: json.loads(v) for k, v in tables["config"]}
+            # A closed portfolio still has a history. Respect its latest state.
+            if not (tables["orders"] or tables["fills"] or cfg.get("manualEvents")
+                    or cfg["book"].get("positions") or cfg["book"].get("manual")
+                    or cfg["book"].get("manualActivity")):
+                continue
+            with tempfile.TemporaryDirectory(dir=w.root) as tmp:
+                folder = Path(tmp)
+                name = recover_tables(tables, folder)
+                candidate = Book(folder / "recovered" / name, b.cat, b.refs)
+                try:
+                    candidate.values(time.time())
+                    with w.lock:
+                        if not self.local_activity():
+                            self.install_snapshot(candidate, account)
+                finally:
+                    candidate.db.close()
+            break
+        with w.lock, b.db:
+            b.write("driveRestoreAccount", account)
+
+    def install_snapshot(self, candidate, account):
+        w, b = self.w, self.w.book
+        # Preserve a local recovery copy, including any customized watchlists/settings.
+        recover(backup_bytes(w), w.root)
+        state = candidate.s
+        if state["selected"] not in b.cat and not state["selected"].startswith("TD:"):
+            state["selected"] = DEFAULT
+        saved = candidate.read("saved") or {}
+        legs = candidate.read("legs") or []
+        draft = candidate.read("draftId") or w.draft_id
+        ids = candidate.read("strategyIds") or {}
+        with b.db:
+            for table in TABLES:
+                if table == "config":
+                    b.db.executemany("DELETE FROM config WHERE k=?", [(k,) for k in CONFIG])
+                    for k in CONFIG:
+                        value = candidate.read(k)
+                        if value is not None:
+                            b.write(k, value)
+                else:
+                    b.db.execute("DELETE FROM " + table)
+                    slots = ",".join("?" for _ in TABLES[table].split(","))
+                    b.db.executemany(f"INSERT INTO {table} VALUES ({slots})",
+                                     candidate.db.execute("SELECT * FROM " + table))
+            b.write("book", state)
+            b.write("driveRestoreAccount", account)
+            b.write("driveRestoreTime", int(time.time()))
+        b.s, b.pending = state, {}
+        w.saved, w.legs, w.draft_id, w.strategy_ids = saved, legs, draft, ids
+        w.risk_cache.clear()
+        w.publish(b.keys())
+        w.ledger_revision = w.revision
+
     def sync(self, final=False):
         with self.lock:
             if (
@@ -394,6 +493,7 @@ class Cloud:
                 return
             try:
                 token = self.token()
+                self.restore_on_signin(token)
                 with self.w.lock:
                     revision = self.w.book.db.total_changes
                 if self.seen == revision:
